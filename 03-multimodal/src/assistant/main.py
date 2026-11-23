@@ -5,6 +5,7 @@ import sys
 from assistant.bot import Bot
 from assistant.config import Config
 from assistant.history import History
+from assistant.ledger import Ledger
 from assistant.llm import Llm
 
 
@@ -18,9 +19,15 @@ def main() -> None:
     logger.addHandler(handler)
     config = Config()
     history = History()
+    ledger = Ledger()
     llm = Llm(config)
-    bot = Bot(config, history, llm)
-    logger.info("Бот запущен, модель %s", config.model)
+    bot = Bot(config, history, ledger, llm)
+    logger.info(
+        "Бот запущен, провайдер %s, модель %s, визуальная модель %s",
+        config.provider,
+        config.model,
+        config.vision_model,
+    )
     asyncio.run(bot.run())
 
 
