@@ -57,12 +57,7 @@ class Llm:
             timeout=60,
         )
 
-    async def parse(
-        self,
-        messages: list[dict],
-        rows: list[dict],
-        image: str | None = None,
-    ) -> dict:
+    async def parse(self, messages: list[dict], rows: list[dict]) -> dict:
         table = json.dumps(rows, ensure_ascii=False)
         rules = (
             f"{self._prompt}\n\nТекущая таблица уже записана:\n{table}\n\n"
@@ -74,36 +69,10 @@ class Llm:
             "В reply — одно короткое предложение совета, без повтора суммы и категории. "
             "Если нельзя понять сумму или направление, тоже верни пустой список и один вопрос."
         )
-        chat = messages
-        model = self._model
-        limit = 800
-        if image:
-            rules = (
-                f"{self._prompt}\n\nТекущая таблица уже записана:\n{table}\n\n"
-                "Это фото чека. В transactions верни каждую купленную позицию отдельной строкой. "
-                "Не объединяй товары и не заменяй их одной строкой с итогом. "
-                "Если на чеке две позиции, в списке должно быть два элемента. "
-                "Название и сумму каждой позиции бери с чека. "
-                "Строки из таблицы не копируй. "
-                "Если позиций не видно, верни пустой список и один вопрос. "
-                "В reply — одно короткое предложение совета, без повтора сумм."
-            )
-            chat = [
-                *messages[:-1],
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": str(messages[-1]["content"])},
-                        {"type": "image_url", "image_url": {"url": image}},
-                    ],
-                },
-            ]
-            model = self._vision_model
-            limit = 1200
         response = await self._client.chat.completions.create(
-            model=model,
-            messages=[{"role": "system", "content": rules}, *chat],
-            max_tokens=limit,
+            model=self._model,
+            messages=[{"role": "system", "content": rules}, *messages],
+            max_tokens=800,
             extra_body={"reasoning": {"enabled": False}},
             response_format={"type": "json_schema", "json_schema": _ENTRY_SCHEMA},
         )
@@ -114,6 +83,34 @@ class Llm:
         if not isinstance(transactions, list) or not isinstance(reply, str):
             raise ValueError("пустой ответ")
         return data
+
+    async def read_receipt(self, image: str, nonce: str) -> str:
+        response = await self._client.with_options(
+            timeout=180,
+            max_retries=0,
+        ).chat.completions.create(
+            model=self._vision_model,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": (
+                                "Read the receipt. One purchased item per line: name and the line total in digits. "
+                                "Skip tax, payment and the grand total. "
+                                "Example:\nMilk 89.90\nBread 45.00\n"
+                                f"id {nonce}"
+                            ),
+                        },
+                        {"type": "image_url", "image_url": {"url": image}},
+                    ],
+                }
+            ],
+            max_tokens=200,
+            temperature=0.2,
+        )
+        return (response.choices[0].message.content or "").strip()
 
     async def advise(
         self,

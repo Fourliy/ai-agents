@@ -1,7 +1,10 @@
 import base64
 import logging
+import os
 import re
+import time
 from io import BytesIO
+from pathlib import Path
 
 from aiogram import Bot as TelegramBot
 from aiogram import Dispatcher
@@ -50,6 +53,120 @@ _NOISE = {
     "же",
     "ну",
 }
+
+
+_TOTAL_WORDS = {"итого", "итог", "всего", "total", "сдача", "оплата", "оплате", "скидка", "ндс"}
+_SKIP_LINE = ("ндс", "предоплат", "наличн", "безнал", "получен", "кассир")
+_FILL = _NOISE | {
+    "and",
+    "the",
+    "for",
+    "of",
+    "with",
+    "is",
+    "on",
+    "to",
+    "a",
+    "item",
+    "price",
+    "rub",
+    "rubles",
+}
+_NO_PRICES = "Не вижу цен на чеке."
+
+
+_INCOME = (
+    "получил",
+    "получила",
+    "зарплат",
+    "заработал",
+    "заработала",
+    "доход",
+    "пришло",
+    "премия",
+)
+
+
+def _row_from_text(text: str, day: str, clock: str) -> dict | None:
+    amounts = re.findall(r"\d+(?:[.,]\d+)?", text)
+    words = [
+        word
+        for word in re.findall(r"[a-zа-яё]+", text.lower())
+        if word not in _NOISE
+    ]
+    if len(amounts) != 1 or not words:
+        return None
+    lowered = text.lower()
+    direction = "доход" if any(mark in lowered for mark in _INCOME) else "расход"
+    return {
+        "date": day,
+        "time": clock,
+        "direction": direction,
+        "amount": float(amounts[0].replace(",", ".")),
+        "kind": "повседневные",
+        "category": words[0],
+        "description": text.strip(),
+    }
+
+
+def _rows_from_receipt(text: str, day: str, clock: str) -> list[dict]:
+    cleaned = re.sub(r"\d{1,2}[./]\d{1,2}[./]\d{2,4}", " ", text)
+    cleaned = re.sub(r"\d{1,2}:\d{2}", " ", cleaned)
+    body = re.split(
+        r"(?i)\b(?:итого|итог|всего|total|сдача|к оплате)\b",
+        cleaned,
+        maxsplit=1,
+    )[0]
+    rows: list[dict] = []
+    for piece in re.split(r"[\n;]+", body):
+        if any(mark in piece.lower() for mark in _SKIP_LINE):
+            continue
+        if "=" in piece:
+            name_part, tail = piece.rsplit("=", 1)
+            shown_marks = re.findall(r"\d+[.,]\d{1,2}|\d{1,6}", tail)
+            if not shown_marks:
+                continue
+            shown = shown_marks[-1]
+            name_part = re.sub(
+                r"\d+(?:[.,]\d+)?\s*\*\s*\d+(?:[.,]\d+)?",
+                " ",
+                name_part,
+            )
+            words = _item_words(name_part)
+        else:
+            decimals = list(re.finditer(r"\d+[.,]\d{1,2}", piece))
+            integers = list(re.finditer(r"\d{1,6}", piece))
+            mark = decimals[-1] if decimals else (integers[-1] if integers else None)
+            if mark is None or re.match(r"\s*%", piece[mark.end() :]):
+                continue
+            shown = mark.group()
+            words = _item_words(piece[: mark.start()])
+        amount = float(shown.replace(",", "."))
+        if not words or amount <= 0:
+            continue
+        rows.append(_receipt_row(words, amount, shown, day, clock))
+    return rows
+
+
+def _item_words(text: str) -> list[str]:
+    return [
+        word
+        for word in re.findall(r"[a-zа-яё]+", text.lower())
+        if word not in _FILL and word not in _TOTAL_WORDS
+    ]
+
+
+def _receipt_row(words: list[str], amount: float, shown: str, day: str, clock: str) -> dict:
+    named = [word for word in words if re.search(r"[а-яё]", word)] or words
+    return {
+        "date": day,
+        "time": clock,
+        "direction": "расход",
+        "amount": amount,
+        "kind": "повседневные",
+        "category": named[0] if len(named) <= 3 else named[-1],
+        "description": f"{' '.join(named[:4])} {shown}",
+    }
 
 
 def _subject_question(text: str) -> str | None:
@@ -111,12 +228,22 @@ def _confirm(rows: list[dict]) -> str:
     return "Записал:\n" + "\n".join(lines)
 
 
+def _date(value: object, fallback: str) -> str:
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value.strip()):
+        return value.strip()
+    return fallback
+
+
+def _clock(value: object, fallback: str) -> str:
+    if isinstance(value, str) and re.fullmatch(r"\d{2}:\d{2}", value.strip()):
+        return value.strip()
+    return fallback
+
+
 def _filled(row: dict, day: str, clock: str) -> dict:
-    date = row.get("date")
-    time = row.get("time")
     return {
-        "date": date.strip() if isinstance(date, str) and date.strip() else day,
-        "time": time.strip() if isinstance(time, str) and time.strip() else clock,
+        "date": _date(row.get("date"), day),
+        "time": _clock(row.get("time"), clock),
         "direction": row["direction"],
         "amount": float(row["amount"]),
         "kind": row.get("kind") or "",
@@ -175,30 +302,47 @@ class Bot:
             file = await self._telegram.get_file(message.photo[-1].file_id)
             await self._telegram.download_file(file.file_path, buffer)
             encoded = base64.b64encode(buffer.getvalue()).decode()
+            Path(os.environ.get("TEMP", "."), "ai-agents-receipt.jpg").write_bytes(
+                buffer.getvalue()
+            )
         except Exception as exc:
             logger.info("Чат %s, %s", chat_id, exc)
             await message.answer("Не удалось получить ответ.")
             return
-        await self._apply(
-            message,
-            moment.strftime("%Y-%m-%d"),
-            moment.strftime("%H:%M"),
-            f"data:image/jpeg;base64,{encoded}",
-        )
+        day = moment.strftime("%Y-%m-%d")
+        clock = moment.strftime("%H:%M")
+        try:
+            seen = await self._llm.read_receipt(
+                f"data:image/jpeg;base64,{encoded}",
+                str(time.time_ns()),
+            )
+            Path(os.environ.get("TEMP", "."), "ai-agents-receipt.txt").write_text(
+                seen,
+                encoding="utf-8",
+            )
+        except Exception as exc:
+            logger.info("Чат %s, %s", chat_id, exc)
+            await message.answer("Не удалось получить ответ.")
+            return
+        added: list[dict] = []
+        existing = self._ledger.rows()
+        for row in _rows_from_receipt(seen, day, clock):
+            if any(_same(row, old) for old in existing):
+                continue
+            self._ledger.add(row)
+            existing.append(row)
+            added.append(row)
+        text = _confirm(added) if added else _NO_PRICES
+        self._history.add(chat_id, "assistant", text)
+        for part in _parts(text):
+            await message.answer(part)
 
-    async def _apply(
-        self,
-        message: Message,
-        day: str,
-        clock: str,
-        image: str | None = None,
-    ) -> None:
+    async def _apply(self, message: Message, day: str, clock: str) -> None:
         chat_id = message.chat.id
         try:
             parsed = await self._llm.parse(
                 self._history.messages(chat_id),
                 self._ledger.rows(),
-                image,
             )
         except Exception as exc:
             logger.info("Чат %s, %s", chat_id, exc)
@@ -220,6 +364,11 @@ class Bot:
             self._ledger.add(filled)
             existing.append(filled)
             added.append(filled)
+        if not added:
+            fallback = _row_from_text(message.text or "", day, clock)
+            if fallback and not any(_same(fallback, old) for old in existing):
+                self._ledger.add(fallback)
+                added.append(fallback)
         text = f"{_confirm(added)}\n\n{reply.strip()}" if added else reply.strip()
         self._history.add(chat_id, "assistant", text)
         for part in _parts(text):
