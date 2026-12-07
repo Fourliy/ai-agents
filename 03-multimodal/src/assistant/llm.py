@@ -49,6 +49,7 @@ _ENTRY_SCHEMA = {
 class Llm:
     def __init__(self, config: Config) -> None:
         self._model = config.model
+        self._vision_model = config.vision_model
         self._prompt = config.system_prompt
         self._client = AsyncOpenAI(
             api_key=config.api_key,
@@ -56,27 +57,53 @@ class Llm:
             timeout=60,
         )
 
-    async def parse(self, messages: list[dict[str, str]], rows: list[dict]) -> dict:
+    async def parse(
+        self,
+        messages: list[dict],
+        rows: list[dict],
+        image: str | None = None,
+    ) -> dict:
         table = json.dumps(rows, ensure_ascii=False)
-        response = await self._client.chat.completions.create(
-            model=self._model,
-            messages=[
+        rules = (
+            f"{self._prompt}\n\nТекущая таблица уже записана:\n{table}\n\n"
+            "В transactions верни только новые строки из последней реплики. "
+            "Строки из таблицы не копируй. "
+            "Категорию бери только из последней реплики, не из старых трат. "
+            "Если бот только что спросил, на что отнести сумму, а пользователь назвал предмет, "
+            "запиши сумму из предыдущей реплики. "
+            "В reply — одно короткое предложение совета, без повтора суммы и категории. "
+            "Если нельзя понять сумму или направление, тоже верни пустой список и один вопрос."
+        )
+        chat = messages
+        model = self._model
+        limit = 800
+        if image:
+            rules = (
+                f"{self._prompt}\n\nТекущая таблица уже записана:\n{table}\n\n"
+                "Это фото чека. В transactions верни каждую купленную позицию отдельной строкой. "
+                "Не объединяй товары и не заменяй их одной строкой с итогом. "
+                "Если на чеке две позиции, в списке должно быть два элемента. "
+                "Название и сумму каждой позиции бери с чека. "
+                "Строки из таблицы не копируй. "
+                "Если позиций не видно, верни пустой список и один вопрос. "
+                "В reply — одно короткое предложение совета, без повтора сумм."
+            )
+            chat = [
+                *messages[:-1],
                 {
-                    "role": "system",
-                    "content": (
-                        f"{self._prompt}\n\nТекущая таблица уже записана:\n{table}\n\n"
-                        "В transactions верни только новые строки из последней реплики. "
-                        "Строки из таблицы не копируй. "
-                        "Категорию бери только из последней реплики, не из старых трат. "
-                        "Если бот только что спросил, на что отнести сумму, а пользователь назвал предмет, "
-                        "запиши сумму из предыдущей реплики. "
-                        "В reply — одно короткое предложение совета, без повтора суммы и категории. "
-                        "Если нельзя понять сумму или направление, тоже верни пустой список и один вопрос."
-                    ),
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": str(messages[-1]["content"])},
+                        {"type": "image_url", "image_url": {"url": image}},
+                    ],
                 },
-                *messages,
-            ],
-            max_tokens=800,
+            ]
+            model = self._vision_model
+            limit = 1200
+        response = await self._client.chat.completions.create(
+            model=model,
+            messages=[{"role": "system", "content": rules}, *chat],
+            max_tokens=limit,
             extra_body={"reasoning": {"enabled": False}},
             response_format={"type": "json_schema", "json_schema": _ENTRY_SCHEMA},
         )

@@ -1,5 +1,7 @@
+import base64
 import logging
 import re
+from io import BytesIO
 
 from aiogram import Bot as TelegramBot
 from aiogram import Dispatcher
@@ -131,6 +133,7 @@ class Bot:
         self._telegram = TelegramBot(token=config.token)
         self._dispatcher = Dispatcher()
         self._dispatcher.message.register(self._on_text, F.text)
+        self._dispatcher.message.register(self._on_photo, F.photo)
         self._dispatcher.message.register(self._on_other)
 
     async def run(self) -> None:
@@ -155,12 +158,47 @@ class Bot:
             await message.answer(question)
             return
         moment = message.date.astimezone()
-        day = moment.strftime("%Y-%m-%d")
-        clock = moment.strftime("%H:%M")
+        await self._apply(
+            message,
+            moment.strftime("%Y-%m-%d"),
+            moment.strftime("%H:%M"),
+        )
+
+    async def _on_photo(self, message: Message) -> None:
+        chat_id = message.chat.id
+        logger.info("Чат %s", chat_id)
+        note = (message.caption or "").strip() or "фото чека"
+        self._history.add(chat_id, "user", note)
+        moment = message.date.astimezone()
+        try:
+            buffer = BytesIO()
+            file = await self._telegram.get_file(message.photo[-1].file_id)
+            await self._telegram.download_file(file.file_path, buffer)
+            encoded = base64.b64encode(buffer.getvalue()).decode()
+        except Exception as exc:
+            logger.info("Чат %s, %s", chat_id, exc)
+            await message.answer("Не удалось получить ответ.")
+            return
+        await self._apply(
+            message,
+            moment.strftime("%Y-%m-%d"),
+            moment.strftime("%H:%M"),
+            f"data:image/jpeg;base64,{encoded}",
+        )
+
+    async def _apply(
+        self,
+        message: Message,
+        day: str,
+        clock: str,
+        image: str | None = None,
+    ) -> None:
+        chat_id = message.chat.id
         try:
             parsed = await self._llm.parse(
                 self._history.messages(chat_id),
                 self._ledger.rows(),
+                image,
             )
         except Exception as exc:
             logger.info("Чат %s, %s", chat_id, exc)
@@ -211,4 +249,4 @@ class Bot:
 
     async def _on_other(self, message: Message) -> None:
         logger.info("Чат %s, сообщение пропущено", message.chat.id)
-        await message.answer("Принимаю только текст.")
+        await message.answer("Принимаю текст и фото чека.")
