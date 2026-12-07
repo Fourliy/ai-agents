@@ -7,6 +7,7 @@ from assistant.config import Config
 from assistant.history import History
 from assistant.ledger import Ledger
 from assistant.llm import Llm
+from assistant.speech import Speech
 
 
 def main() -> None:
@@ -21,7 +22,8 @@ def main() -> None:
     history = History()
     ledger = Ledger()
     llm = Llm(config)
-    bot = Bot(config, history, ledger, llm)
+    speech = Speech()
+    bot = Bot(config, history, ledger, llm, speech)
     logger.info(
         "Бот запущен, провайдер %s, модель %s, визуальная модель %s",
         config.provider,

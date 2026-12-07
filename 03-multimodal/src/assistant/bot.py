@@ -1,10 +1,9 @@
+import asyncio
 import base64
 import logging
-import os
 import re
 import time
 from io import BytesIO
-from pathlib import Path
 
 from aiogram import Bot as TelegramBot
 from aiogram import Dispatcher
@@ -15,11 +14,14 @@ from assistant.config import Config
 from assistant.history import History
 from assistant.ledger import Ledger
 from assistant.llm import Llm
+from assistant.speech import Speech
 
 logger = logging.getLogger(__name__)
 
 _TELEGRAM_LIMIT = 4096
-_START = "Пришлите трату, доход или фото чека. Баланс — /balance."
+_START = "Пришлите трату, доход, фото чека или голосовое. Баланс — /balance."
+_HEARD = "Разбираю голос."
+_NO_SPEECH = "Не удалось разобрать голос."
 _NOISE = {
     "еще",
     "ещё",
@@ -253,14 +255,23 @@ def _filled(row: dict, day: str, clock: str) -> dict:
 
 
 class Bot:
-    def __init__(self, config: Config, history: History, ledger: Ledger, llm: Llm) -> None:
+    def __init__(
+        self,
+        config: Config,
+        history: History,
+        ledger: Ledger,
+        llm: Llm,
+        speech: Speech,
+    ) -> None:
         self._history = history
         self._ledger = ledger
         self._llm = llm
+        self._speech = speech
         self._telegram = TelegramBot(token=config.token)
         self._dispatcher = Dispatcher()
         self._dispatcher.message.register(self._on_text, F.text)
         self._dispatcher.message.register(self._on_photo, F.photo)
+        self._dispatcher.message.register(self._on_voice, F.voice)
         self._dispatcher.message.register(self._on_other)
 
     async def run(self) -> None:
@@ -289,6 +300,7 @@ class Bot:
             message,
             moment.strftime("%Y-%m-%d"),
             moment.strftime("%H:%M"),
+            text,
         )
 
     async def _on_photo(self, message: Message) -> None:
@@ -302,9 +314,6 @@ class Bot:
             file = await self._telegram.get_file(message.photo[-1].file_id)
             await self._telegram.download_file(file.file_path, buffer)
             encoded = base64.b64encode(buffer.getvalue()).decode()
-            Path(os.environ.get("TEMP", "."), "ai-agents-receipt.jpg").write_bytes(
-                buffer.getvalue()
-            )
         except Exception as exc:
             logger.info("Чат %s, %s", chat_id, exc)
             await message.answer("Не удалось получить ответ.")
@@ -315,10 +324,6 @@ class Bot:
             seen = await self._llm.read_receipt(
                 f"data:image/jpeg;base64,{encoded}",
                 str(time.time_ns()),
-            )
-            Path(os.environ.get("TEMP", "."), "ai-agents-receipt.txt").write_text(
-                seen,
-                encoding="utf-8",
             )
         except Exception as exc:
             logger.info("Чат %s, %s", chat_id, exc)
@@ -337,7 +342,43 @@ class Bot:
         for part in _parts(text):
             await message.answer(part)
 
-    async def _apply(self, message: Message, day: str, clock: str) -> None:
+    async def _on_voice(self, message: Message) -> None:
+        chat_id = message.chat.id
+        logger.info("Чат %s", chat_id)
+        await message.answer(_HEARD)
+        try:
+            voice = message.voice
+            if voice is None:
+                await message.answer(_NO_SPEECH)
+                return
+            buffer = BytesIO()
+            file = await self._telegram.get_file(voice.file_id)
+            await self._telegram.download_file(file.file_path, buffer)
+            heard = await asyncio.to_thread(self._speech.transcribe, buffer.getvalue())
+        except Exception as exc:
+            logger.info("Чат %s, %s", chat_id, exc)
+            await message.answer(_NO_SPEECH)
+            return
+        heard = heard.strip()
+        if not heard:
+            await message.answer(_NO_SPEECH)
+            return
+        self._history.add(chat_id, "user", heard)
+        question = _subject_question(heard)
+        if question:
+            answer = f"Услышал: {heard}\n\n{question}"
+            self._history.add(chat_id, "assistant", answer)
+            await message.answer(answer)
+            return
+        moment = message.date.astimezone()
+        await self._apply(
+            message,
+            moment.strftime("%Y-%m-%d"),
+            moment.strftime("%H:%M"),
+            heard,
+        )
+
+    async def _apply(self, message: Message, day: str, clock: str, source: str) -> None:
         chat_id = message.chat.id
         try:
             parsed = await self._llm.parse(
@@ -365,11 +406,12 @@ class Bot:
             existing.append(filled)
             added.append(filled)
         if not added:
-            fallback = _row_from_text(message.text or "", day, clock)
+            fallback = _row_from_text(source, day, clock)
             if fallback and not any(_same(fallback, old) for old in existing):
                 self._ledger.add(fallback)
                 added.append(fallback)
-        text = f"{_confirm(added)}\n\n{reply.strip()}" if added else reply.strip()
+        body = f"{_confirm(added)}\n\n{reply.strip()}" if added else reply.strip()
+        text = f"Услышал: {source}\n\n{body}" if message.voice else body
         self._history.add(chat_id, "assistant", text)
         for part in _parts(text):
             await message.answer(part)
@@ -398,4 +440,4 @@ class Bot:
 
     async def _on_other(self, message: Message) -> None:
         logger.info("Чат %s, сообщение пропущено", message.chat.id)
-        await message.answer("Принимаю текст и фото чека.")
+        await message.answer("Принимаю текст, фото чека и голосовое.")
