@@ -6,7 +6,7 @@ from assistant.bot import Bot
 from assistant.config import Config
 from assistant.history import History
 from assistant.index import Index
-from assistant.llm import Llm
+from assistant.rag import Rag
 
 
 def main() -> None:
@@ -25,8 +25,8 @@ def main() -> None:
     except Exception as exc:
         logger.info("Не удалось построить индекс: %s", exc)
         raise SystemExit(1) from exc
-    llm = Llm(config)
-    bot = Bot(config, history, llm, index)
+    rag = Rag(config, index)
+    bot = Bot(config, history, rag, index)
     logger.info(
         "Бот запущен, модели %s, %s, %s, чанков %s",
         config.llm_model,
