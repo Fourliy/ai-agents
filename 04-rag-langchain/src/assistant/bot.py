@@ -3,10 +3,12 @@ import logging
 from aiogram import Bot as TelegramBot
 from aiogram import Dispatcher
 from aiogram import F
+from aiogram.filters import Command
 from aiogram.types import Message
 
 from assistant.config import Config
 from assistant.history import History
+from assistant.index import Index
 from assistant.llm import Llm
 
 logger = logging.getLogger(__name__)
@@ -30,16 +32,36 @@ def _parts(text: str) -> list[str]:
 
 
 class Bot:
-    def __init__(self, config: Config, history: History, llm: Llm) -> None:
+    def __init__(
+        self, config: Config, history: History, llm: Llm, index: Index
+    ) -> None:
         self._history = history
         self._llm = llm
+        self._index = index
         self._telegram = TelegramBot(token=config.token)
         self._dispatcher = Dispatcher()
+        self._dispatcher.message.register(self._on_index_status, Command("index_status"))
+        self._dispatcher.message.register(self._on_index, Command("index"))
         self._dispatcher.message.register(self._on_text, F.text)
         self._dispatcher.message.register(self._on_other)
 
     async def run(self) -> None:
         await self._dispatcher.start_polling(self._telegram)
+
+    async def _on_index_status(self, message: Message) -> None:
+        logger.info("Чат %s", message.chat.id)
+        await message.answer(str(self._index.count))
+
+    async def _on_index(self, message: Message) -> None:
+        chat_id = message.chat.id
+        try:
+            count = self._index.rebuild()
+        except Exception as exc:
+            logger.info("Чат %s, %s", chat_id, exc)
+            await message.answer("Не удалось построить индекс.")
+            return
+        logger.info("Чат %s, чанков %s", chat_id, count)
+        await message.answer(str(count))
 
     async def _on_text(self, message: Message) -> None:
         chat_id = message.chat.id

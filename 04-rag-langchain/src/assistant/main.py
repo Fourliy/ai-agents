@@ -5,6 +5,7 @@ import sys
 from assistant.bot import Bot
 from assistant.config import Config
 from assistant.history import History
+from assistant.index import Index
 from assistant.llm import Llm
 
 
@@ -18,9 +19,21 @@ def main() -> None:
     logger.addHandler(handler)
     config = Config()
     history = History()
+    index = Index(config)
+    try:
+        count = index.rebuild()
+    except Exception as exc:
+        logger.info("Не удалось построить индекс: %s", exc)
+        raise SystemExit(1) from exc
     llm = Llm(config)
-    bot = Bot(config, history, llm)
-    logger.info("Бот запущен, модель %s", config.model)
+    bot = Bot(config, history, llm, index)
+    logger.info(
+        "Бот запущен, модели %s, %s, %s, чанков %s",
+        config.llm_model,
+        config.query_model,
+        config.embedding_model,
+        count,
+    )
     asyncio.run(bot.run())
 
 
