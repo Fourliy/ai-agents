@@ -9,6 +9,7 @@ from aiogram.types import Message
 from assistant.config import Config
 from assistant.history import History
 from assistant.index import Index
+from assistant.indexer_with_json import reindex_all
 from assistant.rag import Rag
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,7 @@ class Bot:
         self._history = history
         self._rag = rag
         self._index = index
+        self._index.load = reindex_all
         self._telegram = TelegramBot(token=config.token)
         self._dispatcher = Dispatcher()
         self._dispatcher.message.register(self._on_index_status, Command("index_status"))
