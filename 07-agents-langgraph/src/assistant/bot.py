@@ -7,10 +7,9 @@ from aiogram import Dispatcher
 from aiogram import F
 from aiogram.filters import Command
 from aiogram.types import Message
-from langchain_core.documents import Document
 
+from assistant.agent import Agent, agent_answer
 from assistant.config import Config
-from assistant.history import History
 from assistant.index import Index
 from assistant.indexer_with_json import reindex_all
 from assistant.rag import Rag
@@ -20,17 +19,17 @@ logger = logging.getLogger(__name__)
 _TELEGRAM_LIMIT = 4096
 
 
-def format_sources(documents: list[Document]) -> str:
+def format_sources(sources: list[dict]) -> str:
     grouped: dict[str, list[int]] = {}
     order: list[str] = []
-    for document in documents:
-        name = Path(str(document.metadata.get("source", "unknown"))).name
+    for source in sources:
+        name = Path(str(source.get("source", "unknown"))).name
         if name not in grouped:
             grouped[name] = []
             order.append(name)
-        page = document.metadata.get("page")
-        if isinstance(page, int) and page + 1 not in grouped[name]:
-            grouped[name].append(page + 1)
+        page = source.get("page")
+        if isinstance(page, int) and page not in grouped[name]:
+            grouped[name].append(page)
     parts: list[str] = []
     for name in order:
         pages = grouped[name]
@@ -61,9 +60,9 @@ def _parts(text: str) -> list[str]:
 
 class Bot:
     def __init__(
-        self, config: Config, history: History, rag: Rag, index: Index
+        self, config: Config, agent: Agent, rag: Rag, index: Index
     ) -> None:
-        self._history = history
+        self._agent = agent
         self._rag = rag
         self._index = index
         self._show_sources = config.show_sources
@@ -119,9 +118,10 @@ class Bot:
     async def _on_text(self, message: Message) -> None:
         chat_id = message.chat.id
         logger.info("Чат %s", chat_id)
-        self._history.add_user(chat_id, message.text or "")
         try:
-            answer, documents = await self._rag.answer(self._history.messages(chat_id))
+            answer, sources = await agent_answer(
+                self._agent, message.text or "", str(chat_id)
+            )
         except Exception as exc:
             logger.info("Чат %s, %s", chat_id, exc)
             await message.answer("Не удалось получить ответ.")
@@ -130,12 +130,11 @@ class Bot:
             logger.info("Чат %s, пустой ответ", chat_id)
             await message.answer("Не удалось получить ответ.")
             return
-        self._history.add_assistant(chat_id, answer)
         text = answer
         if self._show_sources:
-            sources = format_sources(documents)
-            if sources:
-                text = f"{answer}\n\n{sources}"
+            line = format_sources(sources)
+            if line:
+                text = f"{answer}\n\n{line}"
         for part in _parts(text):
             await message.answer(part)
 

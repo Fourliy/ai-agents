@@ -29,6 +29,24 @@ def create_rag_search(index: Index, reranker: Reranker | None = None) -> BaseToo
     return rag_search
 
 
+@tool
+def currency_converter(amount: float, from_currency: str, to_currency: str) -> str:
+    """
+    Конвертирует сумму из одной валюты в другую (USD, EUR, RUB).
+
+    Args:
+        amount: сумма для конвертации
+        from_currency: исходная валюта (USD/EUR/RUB)
+        to_currency: целевая валюта (USD/EUR/RUB)
+
+    Returns:
+        Строка с результатом конвертации.
+    """
+    rates = {"USD": 1.0, "EUR": 0.92, "RUB": 92.5}
+    converted = amount / rates[from_currency] * rates[to_currency]
+    return f"{amount} {from_currency} = {converted:.2f} {to_currency}"
+
+
 def _source(document: Document) -> dict:
     item: dict = {
         "source": Path(str(document.metadata.get("source", "unknown"))).name,

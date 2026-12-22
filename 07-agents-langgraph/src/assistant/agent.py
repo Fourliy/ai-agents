@@ -1,12 +1,19 @@
+import json
+import logging
+
 from langchain.agents import create_agent
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import MemorySaver
 
 from assistant.config import Config
 
+logger = logging.getLogger(__name__)
+
 _TEMPERATURE = 0.2
 _TIMEOUT = 60
+_FALLBACK = "Не удалось получить ответ."
 
 SYSTEM_PROMPT = """Ты агент банковского обслуживания Сбербанка. Отвечай клиентам на русском языке кратко, не больше трёх предложений. Помогай по справке банка, вкладам и потребительскому кредиту.
 
@@ -34,11 +41,20 @@ SYSTEM_PROMPT = """Ты агент банковского обслуживани
    Снова вызови rag_search. В query укажи вклад из истории и слово ставка.
 4. Клиент спрашивает то, чего нет в документах.
    Вызови rag_search. Если источники не содержат тему, ответь: Я не нашел ответа на ваш вопрос!
+5. Клиент: Сколько будет 100 долларов в рублях?
+   Вызови currency_converter с amount=100, from_currency=USD, to_currency=RUB. Ответь строкой, которую вернул инструмент. Документы не ищи.
+6. Клиент: Переведи 50 евро в доллары.
+   Вызови currency_converter с amount=50, from_currency=EUR, to_currency=USD. Ответь строкой, которую вернул инструмент. Документы не ищи.
+
+Когда вызывать currency_converter:
+- вызывай, если клиент просит перевести сумму из одной валюты в другую;
+- валюты только RUB, USD и EUR, курс фиксированный и уже внутри инструмента;
+- rag_search для курса валют не вызывай.
 """
 
 
 class Agent:
-    def __init__(self, config: Config, rag_search: BaseTool) -> None:
+    def __init__(self, config: Config, tools: list[BaseTool]) -> None:
         llm = ChatOpenAI(
             model=config.llm_model,
             temperature=_TEMPERATURE,
@@ -48,7 +64,59 @@ class Agent:
         )
         self.bank_agent = create_agent(
             model=llm,
-            tools=[rag_search],
+            tools=tools,
             system_prompt=SYSTEM_PROMPT,
             checkpointer=MemorySaver(),
         )
+
+
+async def agent_answer(agent: Agent, text: str, thread_id: str) -> tuple[str, list[dict]]:
+    messages: list[BaseMessage] = []
+    for state in agent.bank_agent.stream(
+        {"messages": [{"role": "user", "content": text}]},
+        config={"configurable": {"thread_id": thread_id}},
+        stream_mode="values",
+    ):
+        messages = state["messages"]
+        log_step(messages[-1])
+    answer = _final_answer(messages) or _FALLBACK
+    return answer, extract_sources(messages)
+
+
+def log_step(message: BaseMessage) -> None:
+    tool_calls = getattr(message, "tool_calls", None) or []
+    names = [call.get("name") for call in tool_calls]
+    logger.info(
+        "Шаг %s, tool_calls %s",
+        type(message).__name__,
+        names or "нет",
+    )
+    content = message.content if isinstance(message.content, str) else ""
+    if isinstance(message, AIMessage) and not content.strip() and not tool_calls:
+        logger.warning("Пустой AIMessage без tool_calls")
+
+
+def extract_sources(messages: list[BaseMessage]) -> list[dict]:
+    start = 0
+    for index, message in enumerate(messages):
+        if isinstance(message, HumanMessage):
+            start = index + 1
+    sources: list[dict] = []
+    for message in messages[start:]:
+        if not isinstance(message, ToolMessage) or message.name != "rag_search":
+            continue
+        payload = json.loads(message.content) if isinstance(message.content, str) else {}
+        sources.extend(payload.get("sources") or [])
+    return sources
+
+
+def _final_answer(messages: list[BaseMessage]) -> str:
+    for message in reversed(messages):
+        if not isinstance(message, AIMessage):
+            continue
+        if message.tool_calls:
+            continue
+        content = message.content if isinstance(message.content, str) else ""
+        if content.strip():
+            return content
+    return ""
