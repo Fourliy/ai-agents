@@ -6,7 +6,6 @@ from assistant.agent import Agent
 from assistant.bot import Bot
 from assistant.config import Config
 from assistant.index import Index
-from assistant.rag import Rag
 from assistant.reranker import Reranker
 from assistant.tools import create_rag_search, currency_converter
 
@@ -29,8 +28,7 @@ def main() -> None:
     reranker = Reranker(config) if config.retrieval_mode == "hybrid_reranker" else None
     rag_search = create_rag_search(index, reranker)
     agent = Agent(config, [rag_search, currency_converter])
-    rag = Rag(config, index, reranker)
-    bot = Bot(config, agent, rag, index)
+    bot = Bot(config, agent, index)
     logger.info(
         "Бот запущен, режим %s, модели %s, %s, %s, %s, чанков %s",
         config.retrieval_mode,

@@ -1,4 +1,3 @@
-import asyncio
 import logging
 from pathlib import Path
 
@@ -10,9 +9,9 @@ from aiogram.types import Message
 
 from assistant.agent import Agent, agent_answer
 from assistant.config import Config
+from assistant.evaluation import evaluate_dataset
 from assistant.index import Index
 from assistant.indexer_with_json import reindex_all
-from assistant.rag import Rag
 
 logger = logging.getLogger(__name__)
 
@@ -59,11 +58,8 @@ def _parts(text: str) -> list[str]:
 
 
 class Bot:
-    def __init__(
-        self, config: Config, agent: Agent, rag: Rag, index: Index
-    ) -> None:
+    def __init__(self, config: Config, agent: Agent, index: Index) -> None:
         self._agent = agent
-        self._rag = rag
         self._index = index
         self._show_sources = config.show_sources
         self._config = config
@@ -101,9 +97,7 @@ class Bot:
         logger.info("Чат %s", chat_id)
         await message.answer("Оцениваю датасет. Это может занять несколько минут.")
         try:
-            from assistant.evaluation import Evaluation
-
-            text = await asyncio.to_thread(Evaluation(self._config, self._rag).run)
+            text = await evaluate_dataset(self._config, self._agent)
         except Exception as exc:
             logger.info("Чат %s, %s", chat_id, exc)
             await message.answer("Не удалось оценить датасет.")

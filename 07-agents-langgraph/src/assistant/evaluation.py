@@ -1,3 +1,4 @@
+import asyncio
 import json
 import math
 import subprocess
@@ -5,12 +6,12 @@ import sys
 import tempfile
 import types
 from pathlib import Path
+from uuid import uuid4
 
-from langchain_core.messages import HumanMessage
 from langsmith import Client
 
+from assistant.agent import Agent, agent_answer
 from assistant.config import Config
-from assistant.rag import Rag
 
 _METRIC_NAMES = (
     "faithfulness",
@@ -51,129 +52,91 @@ def _allow_ragas_import() -> None:
         llms.VertexAI = VertexAI
 
 
-class Evaluation:
-    def __init__(self, config: Config, rag: Rag) -> None:
-        self._config = config
-        self._rag = rag
+async def evaluate_dataset(config: Config, agent: Agent) -> str:
+    if not config.ragas_llm_model or not config.ragas_embedding_model:
+        return "Не заданы RAGAS_LLM_MODEL или RAGAS_EMBEDDING_MODEL."
+    if not config.langsmith_dataset:
+        return "Не задана переменная LANGSMITH_DATASET."
 
-    def run(self) -> str:
-        if not self._config.ragas_llm_model or not self._config.ragas_embedding_model:
-            return "Не заданы RAGAS_LLM_MODEL или RAGAS_EMBEDDING_MODEL."
-        if not self._config.langsmith_dataset:
-            return "Не задана переменная LANGSMITH_DATASET."
+    async def target(inputs: dict) -> dict:
+        question = str(inputs.get("question", "")).strip()
+        thread_id = f"eval-{uuid4()}"
+        answer, sources = await agent_answer(agent, question, thread_id)
+        return {"answer": answer, "documents": sources}
 
-        client = Client()
-        stored = self._run_dataset(client)
-        if stored is None:
-            return "В датасете LangSmith нет примеров. Сначала выполните make dataset-upload."
-        questions, answers, contexts, ground_truths, run_ids = stored
-
-        scores = _scores_in_subprocess(
-            {
-                "questions": questions,
-                "answers": answers,
-                "contexts": contexts,
-                "ground_truths": ground_truths,
-            }
-        )
-        local_judge = "/" not in self._config.ragas_llm_model
-        judge_line = (
-            "Судья: локальная модель, без запросов в OpenRouter."
-            if local_judge
-            else f"Судья: {self._config.ragas_llm_model}."
-        )
-        lines = [
-            "✅ Evaluation завершен!",
-            "",
-            f"📊 Датасет: {self._config.langsmith_dataset}",
-            f"📝 Примеров обработано: {len(questions)}",
-            judge_line,
-            "",
-            "🎯 RAGAS Метрики:",
-        ]
-        for name in _METRIC_NAMES:
-            values = scores.get(name) or []
-            numbers = [_number(value) for value in values]
-            valid = [value for value in numbers if value is not None]
-            mean = sum(valid) / len(valid) if valid else None
-            mark = _mark(mean)
-            shown = f"{mean:.3f}" if mean is not None else "nan"
-            lines.append(f"{mark} {_LABELS[name]}: {shown}")
-            for index, run_id in enumerate(run_ids):
-                score = numbers[index] if index < len(numbers) else None
-                if score is None or not run_id:
-                    continue
-                client.create_feedback(
-                    run_id=run_id,
-                    key=name,
-                    score=score,
-                    comment=f"RAGAS metric: {name}",
-                )
-        return "\n".join(lines)
-
-    def _run_dataset(self, client: Client) -> tuple | None:
-        examples = list(client.list_examples(dataset_name=self._config.langsmith_dataset))
-        questions: list[str] = []
-        answers: list[str] = []
-        contexts: list[list[str]] = []
-        ground_truths: list[str] = []
-        run_ids: list[str] = []
-        for example in examples:
-            question = str((example.inputs or {}).get("question", "")).strip()
-            if not question:
-                continue
-            answer, documents = self._rag.answer_sync([HumanMessage(content=question)])
-            questions.append(question)
-            answers.append(answer)
-            contexts.append([document.page_content for document in documents])
-            outputs = example.outputs or {}
-            ground_truths.append(str(outputs.get("answer") or outputs.get("ground_truth") or ""))
-            run_ids.append("")
-        if not questions:
-            return None
-        return questions, answers, contexts, ground_truths, run_ids
-
-
-def _stored_experiment(client: Client, dataset: str) -> tuple | None:
-    projects = [
-        project
-        for project in client.list_projects(reference_dataset_name=dataset)
-        if str(project.name).startswith("rag-ragas-feedback")
-    ]
-    if not projects:
-        return None
-    examples = {
-        str(example.id): example
-        for example in client.list_examples(dataset_name=dataset)
-    }
-    for project in sorted(projects, key=lambda item: item.start_time, reverse=True):
-        loaded = _rows(client, project.name, examples)
-        if loaded is not None:
-            return loaded
-    return None
-
-
-def _rows(client: Client, project_name: str, examples: dict) -> tuple | None:
+    client = Client()
+    experiment_results = await client.aevaluate(
+        target,
+        data=config.langsmith_dataset,
+        experiment_prefix="agent-ragas",
+        max_concurrency=0,
+    )
     questions: list[str] = []
     answers: list[str] = []
     contexts: list[list[str]] = []
     ground_truths: list[str] = []
     run_ids: list[str] = []
-    for run in client.list_runs(project_name=project_name, is_root=True):
+    async for result in experiment_results:
+        run = result["run"]
+        example = result["example"]
         outputs = run.outputs or {}
-        answer = outputs.get("answer")
+        answer = str(outputs.get("answer") or "").strip()
         if not answer or run.error:
             continue
-        example = examples.get(str(run.reference_example_id))
-        example_outputs = example.outputs if example and example.outputs else {}
-        questions.append(str((run.inputs or {}).get("question", "")))
-        answers.append(str(answer))
+        example_outputs = example.outputs or {}
+        questions.append(str((example.inputs or {}).get("question", "")))
+        answers.append(answer)
         contexts.append(_contexts(outputs.get("documents") or []))
-        ground_truths.append(str(example_outputs.get("answer", "")))
+        ground_truths.append(
+            str(example_outputs.get("answer") or example_outputs.get("ground_truth") or "")
+        )
         run_ids.append(str(run.id))
     if not questions:
-        return None
-    return questions, answers, contexts, ground_truths, run_ids
+        return "В датасете LangSmith нет примеров. Сначала выполните make dataset-upload."
+
+    scores = await asyncio.to_thread(
+        _scores_in_subprocess,
+        {
+            "questions": questions,
+            "answers": answers,
+            "contexts": contexts,
+            "ground_truths": ground_truths,
+        },
+    )
+    local_judge = "/" not in config.ragas_llm_model
+    judge_line = (
+        "Судья: локальная модель, без запросов в OpenRouter."
+        if local_judge
+        else f"Судья: {config.ragas_llm_model}."
+    )
+    lines = [
+        "✅ Evaluation завершен!",
+        "",
+        f"📊 Датасет: {config.langsmith_dataset}",
+        f"📝 Примеров обработано: {len(questions)}",
+        judge_line,
+        "",
+        "🎯 RAGAS Метрики:",
+    ]
+    for name in _METRIC_NAMES:
+        values = scores.get(name) or []
+        numbers = [_number(value) for value in values]
+        valid = [value for value in numbers if value is not None]
+        mean = sum(valid) / len(valid) if valid else None
+        mark = _mark(mean)
+        shown = f"{mean:.3f}" if mean is not None else "nan"
+        lines.append(f"{mark} {_LABELS[name]}: {shown}")
+        for index, run_id in enumerate(run_ids):
+            score = numbers[index] if index < len(numbers) else None
+            if score is None or not run_id:
+                continue
+            client.create_feedback(
+                run_id=run_id,
+                key=name,
+                score=score,
+                comment=f"RAGAS metric: {name}",
+            )
+    return "\n".join(lines)
 
 
 def _scores_in_subprocess(payload: dict) -> dict[str, list]:
@@ -240,8 +203,7 @@ def _ragas_scores(payload: dict) -> dict[str, list]:
             api_key="ollama" if local_judge else config.api_key,
             base_url=config.embedding_base_url if local_judge else config.base_url,
             timeout=600,
-            max_tokens=400 if local_judge else 1600,
-            extra_body=None if local_judge else {"reasoning": {"enabled": False}},
+            max_tokens=400 if local_judge else 800,
         )
     )
     embeddings = LangchainEmbeddingsWrapper(
