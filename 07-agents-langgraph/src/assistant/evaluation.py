@@ -203,7 +203,7 @@ def _ragas_scores(payload: dict) -> dict[str, list]:
             api_key="ollama" if local_judge else config.api_key,
             base_url=config.embedding_base_url if local_judge else config.base_url,
             timeout=600,
-            max_tokens=400 if local_judge else 800,
+            max_tokens=400 if local_judge else 1600,
         )
     )
     embeddings = LangchainEmbeddingsWrapper(
