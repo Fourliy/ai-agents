@@ -17,7 +17,6 @@ class Config:
         self.api_key = self._required("OPENAI_API_KEY")
         self.base_url = self._required("OPENAI_BASE_URL")
         self.llm_model = self._required("MODEL")
-        self.query_model = self._required("MODEL_QUERY_TRANSFORM")
         self.embedding_provider = self._choice("EMBEDDING_PROVIDER", _PROVIDERS)
         self.huggingface_device = (
             os.environ.get("HUGGINGFACE_DEVICE", "").strip() or "cpu"

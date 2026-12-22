@@ -30,10 +30,9 @@ def main() -> None:
     agent = Agent(config, [rag_search, currency_converter])
     bot = Bot(config, agent, index)
     logger.info(
-        "Бот запущен, режим %s, модели %s, %s, %s, %s, чанков %s",
+        "Бот запущен, режим %s, модели %s, %s, %s, чанков %s",
         config.retrieval_mode,
         config.llm_model,
-        config.query_model,
         config.embedding_model,
         config.cross_encoder_model,
         count,
