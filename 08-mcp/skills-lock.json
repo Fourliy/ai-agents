@@ -1,0 +1,26 @@
+{
+  "skills": {
+    "build-mcp-server": {
+      "commit": "c9308d8f85c0dd11919e9c9620743e5246980241",
+      "computedHash": "cb57872eb4a6129b5c621dc7f35558a35612c96e43f212a13abfa55797cbbb65",
+      "skillPath": "plugins/mcp-server-dev/skills/build-mcp-server/SKILL.md",
+      "source": "anthropics/claude-plugins-official",
+      "sourceType": "github"
+    },
+    "langchain-build-agent": {
+      "commit": "0bcf6cae1656b34312d653cbed319982fee79e46",
+      "computedHash": "478cafe1002876cce96db7151995b923131177501e3cfcb38f1f11754521eee1",
+      "skillPath": "skills/langchain-build-agent/SKILL.md",
+      "source": "langchain-ai/langchain-skills",
+      "sourceType": "github"
+    },
+    "langchain-fundamentals": {
+      "commit": "87f84f40e7d7954720e1fa7658054e7c3f8afd0f",
+      "computedHash": "148190b877c7711144687aafe4e33e51efc8fe71f94dfc9f4dab187e8101dc29",
+      "skillPath": "skills/.legacy/langchain-fundamentals/SKILL.md",
+      "source": "langchain-ai/langchain-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
